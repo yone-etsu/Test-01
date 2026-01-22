@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>建築図面 AIページ分割くん</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap');
+        
+        body {
+            font-family: 'Inter', 'Noto Sans JP', sans-serif;
+            background-color: #f8fafc;
+        }
+
+        .drop-zone {
+            border: 2px dashed #cbd5e1;
+            transition: all 0.3s ease;
+        }
+
+        .drop-zone.dragging {
+            border-color: #3b82f6;
+            background-color: #eff6ff;
+        }
+
+        .drawing-card {
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .drawing-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+        }
+
+        /* 拡大プレビュー用コンテナの修正 */
+        #preview-modal-body {
+            cursor: grab;
+            overflow: hidden;
+            position: relative;
+            width: 100%;
+            height: 100%;
+            background-color: #1e293b;
+        }
+        #preview-modal-body:active {
+            cursor: grabbing;
+        }
+        #preview-modal-image {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform-origin: 0 0;
+            will-change: transform;
+            max-width: none;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            background-color: white;
+        }
+
+        #loading-overlay {
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(4px);
+        }
+
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f1f1f1;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+    </style>
+</head>
+<body class="min-h-screen pb-20">
+
+    <!-- Header -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-40">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+                <div class="bg-blue-600 p-2 rounded-lg">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                </div>
+                <h1 class="text-xl font-bold text-slate-800">建築図面 AI分割くん</h1>
+            </div>
+            <div id="status-badge" class="hidden px-3 py-1 rounded-full text-sm font-medium bg-slate-100 text-slate-600">
+                待機中
+            </div>
+        </div>
+    </header>
+
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-8">
+        
+        <!-- Upload Section -->
+        <div id="upload-section" class="max-w-2xl mx-auto">
+            <div id="drop-zone" class="drop-zone bg-white rounded-2xl p-12 text-center cursor-pointer">
+                <input type="file" id="file-input" class="hidden" accept=".pdf">
+                <div class="flex flex-col items-center">
+                    <div class="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mb-4">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                        </svg>
+                    </div>
+                    <p class="text-lg font-semibold text-slate-700">PDFファイルをドラッグ＆ドロップ</p>
+                    <p class="text-slate-500 mt-2">または、クリックしてファイルを選択</p>
+                    <p class="text-xs text-slate-400 mt-4">※ 図面枠をAIが解析し、リネームして分割保存します。</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Processing Controls -->
+        <div id="controls" class="hidden mb-6 flex flex-col gap-4">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+                <div class="flex items-center gap-3">
+                    <div class="flex bg-white rounded-lg border border-slate-200 p-1 shadow-sm">
+                        <label class="flex items-center gap-2 px-3 py-1 cursor-pointer rounded hover:bg-slate-50">
+                            <input type="radio" name="format" value="pdf" checked class="w-4 h-4 text-blue-600 border-slate-300 focus:ring-blue-500">
+                            <span class="text-sm font-bold text-slate-700">PDF</span>
+                        </label>
+                        <label class="flex items-center gap-2 px-3 py-1 cursor-pointer rounded hover:bg-slate-50">
+                            <input type="radio" name="format" value="jpg" class="w-4 h-4 text-blue-600 border-slate-300 focus:ring-blue-500">
+                            <span class="text-sm font-bold text-slate-700">JPG</span>
+                        </label>
+                    </div>
+                    <button id="download-selected" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-medium shadow-sm transition flex items-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                            <path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clip-rule="evenodd" />
+                        </svg>
+                        選択した図面を保存
+                    </button>
+                    <button id="reset-btn" class="text-slate-500 hover:text-slate-700 px-4 py-2 font-medium">
+                        リセット
+                    </button>
+                </div>
+                <div class="text-sm text-slate-500 bg-white px-4 py-2 rounded-lg border border-slate-200">
+                    全 <span id="total-pages" class="font-bold text-slate-800">0</span> ページ中 <span id="processed-count" class="font-bold text-slate-800">0</span> ページ解析済み
+                </div>
+            </div>
+            
+            <div class="flex items-center gap-2">
+                <button id="select-all" class="text-xs bg-slate-200 hover:bg-slate-300 text-slate-700 px-3 py-1.5 rounded-md font-bold transition">すべて選択</button>
+                <button id="deselect-all" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-500 px-3 py-1.5 rounded-md font-bold transition">選択解除</button>
+            </div>
+        </div>
+
+        <!-- Results Grid -->
+        <div id="results-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+
+    </main>
+
+    <!-- Enlarged Preview Modal -->
+    <div id="preview-modal" class="hidden fixed inset-0 z-[100] flex flex-col bg-slate-950">
+        <!-- Modal Header -->
+        <div class="flex items-center justify-between p-4 bg-slate-900 text-white z-50 shadow-lg">
+            <div class="flex items-center gap-4 flex-1">
+                <span id="modal-page-info" class="font-bold text-lg border-r border-slate-700 pr-4 shrink-0">P.1</span>
+                <div class="flex items-center gap-2 max-w-md w-full">
+                    <label class="text-xs text-slate-400 shrink-0">保存名:</label>
+                    <input type="text" id="modal-name-input" class="bg-slate-800 border border-slate-700 rounded px-3 py-1.5 w-full focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm" placeholder="図面名称を入力">
+                </div>
+            </div>
+            <div class="flex items-center gap-4">
+                <div class="hidden sm:flex flex-col items-end">
+                    <span class="text-[11px] font-bold text-blue-400">マウス位置でズーム可能</span>
+                    <span class="text-[10px] text-slate-500 italic">Wheel: Zoom | Drag: Pan</span>
+                </div>
+                <button id="close-preview" class="p-2 hover:bg-slate-800 rounded-full transition">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <!-- Modal Body -->
+        <div id="preview-modal-body" class="flex-1 overflow-hidden">
+            <img id="preview-modal-image" src="" alt="Enlarged Preview">
+        </div>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="hidden fixed inset-0 z-[110] flex flex-col items-center justify-center">
+        <div class="bg-white p-8 rounded-3xl shadow-2xl flex flex-col items-center max-w-sm w-full">
+            <div class="w-12 h-12 border-4 border-blue-100 border-t-blue-600 rounded-full animate-spin"></div>
+            <p id="loading-text" class="mt-6 text-slate-800 font-bold text-lg text-center">処理中...</p>
+            <p id="loading-subtext" class="text-slate-500 text-sm mt-2 text-center">しばらくお待ちください。</p>
+            <div id="zip-progress-container" class="hidden w-full mt-4 bg-slate-100 rounded-full h-1.5">
+                <div id="zip-progress-bar" class="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Alert Modal -->
+    <div id="alert-modal" class="hidden fixed inset-0 z-[120] flex items-center justify-center bg-black bg-opacity-50 px-4">
+        <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl text-center">
+            <h3 id="alert-title" class="text-lg font-bold text-slate-900">通知</h3>
+            <p id="alert-message" class="mt-2 text-slate-600"></p>
+            <button onclick="closeAlert()" class="mt-6 w-full bg-blue-600 text-white py-2.5 rounded-xl font-bold">OK</button>
+        </div>
+    </div>
+
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        const apiKey = ""; 
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'pdf-splitter-ai-final';
+        
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+        const resultsGrid = document.getElementById('results-grid');
+        const uploadSection = document.getElementById('upload-section');
+        const controls = document.getElementById('controls');
+        const loadingOverlay = document.getElementById('loading-overlay');
+        const loadingText = document.getElementById('loading-text');
+        const loadingSubtext = document.getElementById('loading-subtext');
+        const zipProgressContainer = document.getElementById('zip-progress-container');
+        const zipProgressBar = document.getElementById('zip-progress-bar');
+        const processedCountSpan = document.getElementById('processed-count');
+        const totalPagesSpan = document.getElementById('total-pages');
+        const statusBadge = document.getElementById('status-badge');
+        const downloadSelectedBtn = document.getElementById('download-selected');
+        const resetBtn = document.getElementById('reset-btn');
+        const selectAllBtn = document.getElementById('select-all');
+        const deselectAllBtn = document.getElementById('deselect-all');
+
+        const previewModal = document.getElementById('preview-modal');
+        const modalBody = document.getElementById('preview-modal-body');
+        const previewImage = document.getElementById('preview-modal-image');
+        const modalPageInfo = document.getElementById('modal-page-info');
+        const modalNameInput = document.getElementById('modal-name-input');
+        const closePreviewBtn = document.getElementById('close-preview');
+
+        let drawingData = [];
+        let currentEditingId = null;
+
+        // Zoom & Pan State
+        let scale = 1;
+        let pos = { x: 0, y: 0 };
+        let isDragging = false;
+        let startPos = { x: 0, y: 0 };
+
+        function showLoading(text, subtext = "") {
+            loadingText.innerText = text;
+            if (subtext) loadingSubtext.innerHTML = subtext;
+            loadingOverlay.classList.remove('hidden');
+        }
+
+        function hideLoading() {
+            loadingOverlay.classList.add('hidden');
+            zipProgressContainer.classList.add('hidden');
+        }
+
+        function showAlert(title, message) {
+            document.getElementById('alert-title').innerText = title;
+            document.getElementById('alert-message').innerText = message;
+            document.getElementById('alert-modal').classList.remove('hidden');
+        }
+
+        function closeAlert() {
+            document.getElementById('alert-modal').classList.add('hidden');
+        }
+
+        dropZone.addEventListener('click', () => fileInput.click());
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragging'); });
+        dropZone.addEventListener('dragleave', () => { dropZone.classList.remove('dragging'); });
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('dragging');
+            if (e.dataTransfer.files.length > 0) handleFile(e.dataTransfer.files[0]);
+        });
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) handleFile(e.target.files[0]);
+        });
+        resetBtn.addEventListener('click', () => { if (confirm('現在の作業内容をリセットしますか？')) location.reload(); });
+
+        selectAllBtn.addEventListener('click', () => {
+            document.querySelectorAll('.page-checkbox').forEach(cb => cb.checked = true);
+        });
+        deselectAllBtn.addEventListener('click', () => {
+            document.querySelectorAll('.page-checkbox').forEach(cb => cb.checked = false);
+        });
+
+        async function handleFile(file) {
+            if (file.type !== 'application/pdf') {
+                showAlert('エラー', 'PDFファイルを選択してください。');
+                return;
+            }
+
+            showLoading('PDFを読み込んでいます...', '超高解像度(4.0x)で画像化しています。');
+            uploadSection.classList.add('hidden');
+            controls.classList.remove('hidden');
+            statusBadge.classList.remove('hidden');
+            statusBadge.innerText = '処理中';
+
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                const totalPages = pdf.numPages;
+                totalPagesSpan.innerText = totalPages;
+                
+                drawingData = [];
+                resultsGrid.innerHTML = '';
+
+                for (let i = 1; i <= totalPages; i++) {
+                    loadingText.innerText = `${i} / ${totalPages} ページ目を処理中...`;
+                    
+                    const page = await pdf.getPage(i);
+                    const viewport = page.getViewport({ scale: 4.0 }); 
+                    const canvas = document.createElement('canvas');
+                    const context = canvas.getContext('2d', { alpha: false });
+                    canvas.height = viewport.height;
+                    canvas.width = viewport.width;
+
+                    await page.render({ canvasContext: context, viewport: viewport }).promise;
+                    const base64Image = canvas.toDataURL('image/png');
+
+                    const cardId = `card-${i}`;
+                    const drawingInfo = {
+                        id: cardId,
+                        pageNumber: i,
+                        base64: base64Image,
+                        name: '解析中...',
+                        status: 'analyzing'
+                    };
+                    drawingData.push(drawingInfo);
+                    renderCard(drawingInfo);
+
+                    analyzeDrawingName(i, base64Image, cardId);
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                }
+
+                hideLoading();
+                statusBadge.innerText = '解析完了';
+                statusBadge.classList.replace('bg-slate-100', 'bg-green-100');
+                statusBadge.classList.replace('text-slate-600', 'text-green-700');
+
+            } catch (error) {
+                console.error(error);
+                hideLoading();
+                showAlert('エラー', 'PDFの処理中にエラーが発生しました。');
+            }
+        }
+
+        async function analyzeDrawingName(pageNumber, base64Image, cardId) {
+            const prompt = "この建築図面の画像から「図面名称」を読み取ってください。回答は図面名称のみを返してください。不明な場合は「名称未設定」と返してください。";
+            try {
+                const base64Data = base64Image.split(',')[1];
+                const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{
+                            parts: [
+                                { text: prompt },
+                                { inlineData: { mimeType: "image/png", data: base64Data } }
+                            ]
+                        }]
+                    })
+                });
+
+                const result = await response.json();
+                let drawingName = result.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "名称未設定";
+                drawingName = drawingName.replace(/[\r\n\/:*?"<>|]/g, "").replace(/^「|」$/g, "");
+
+                updateCard(cardId, drawingName);
+                
+                const processed = drawingData.filter(d => d.status === 'ready').length;
+                processedCountSpan.innerText = processed;
+
+            } catch (error) {
+                console.error(error);
+                updateCard(cardId, "解析エラー", true);
+            }
+        }
+
+        async function fetchWithRetry(url, options, retries = 5, backoff = 1000) {
+            try {
+                const res = await fetch(url, options);
+                if (!res.ok && retries > 0) throw new Error('Retry');
+                return res;
+            } catch (err) {
+                if (retries <= 0) throw err;
+                await new Promise(resolve => setTimeout(resolve, backoff));
+                return fetchWithRetry(url, options, retries - 1, backoff * 2);
+            }
+        }
+
+        function renderCard(data) {
+            const card = document.createElement('div');
+            card.id = data.id;
+            card.className = "drawing-card bg-white rounded-2xl overflow-hidden border border-slate-200 shadow-sm flex flex-col";
+            card.innerHTML = `
+                <div class="relative group cursor-pointer" onclick="openPreview('${data.id}')">
+                    <img src="${data.base64}" class="w-full aspect-[1.414/1] object-cover border-b border-slate-100" alt="P.${data.pageNumber}">
+                    <div class="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-20 transition-all flex items-center justify-center">
+                        <div class="bg-white p-2.5 rounded-full opacity-0 group-hover:opacity-100 transform translate-y-2 group-hover:translate-y-0 transition-all duration-300 shadow-lg">
+                             <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7" />
+                            </svg>
+                        </div>
+                    </div>
+                    <div class="absolute top-3 left-3 bg-slate-900 bg-opacity-80 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">P.${data.pageNumber}</div>
+                </div>
+                <div class="p-4 flex flex-col gap-3">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="flex-1">
+                            <label class="text-[10px] font-bold text-slate-400 uppercase tracking-tighter">図面名称</label>
+                            <div class="flex items-center gap-1 mt-1">
+                                <span class="text-slate-400 font-bold text-sm shrink-0">${data.pageNumber}_</span>
+                                <input type="text" class="name-input flex-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-sm font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white" 
+                                    value="${data.name}" oninput="syncNameFromGrid('${data.id}', this.value)">
+                            </div>
+                        </div>
+                        <div class="pt-6 shrink-0">
+                            <input type="checkbox" checked class="page-checkbox w-6 h-6 rounded-lg border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer" data-id="${data.id}">
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-between pt-2 border-t border-slate-50">
+                        <span class="status-indicator text-[10px] font-bold text-blue-500">解析中...</span>
+                        <button onclick="downloadOne('${data.id}')" class="text-blue-600 hover:text-blue-800 text-[10px] font-bold">単体保存</button>
+                    </div>
+                </div>
+            `;
+            resultsGrid.appendChild(card);
+        }
+
+        // --- Optimized Zoom & Pan Logic ---
+        function applyTransform() {
+            previewImage.style.transform = `translate(${pos.x}px, ${pos.y}px) scale(${scale})`;
+        }
+
+        modalBody.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const zoomSpeed = 0.15;
+            const delta = e.deltaY > 0 ? -zoomSpeed : zoomSpeed;
+            
+            // ポインタ位置の取得
+            const rect = modalBody.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+
+            // ズーム前の、マウス下の画像相対座標を計算
+            const imageX = (mouseX - pos.x) / scale;
+            const imageY = (mouseY - pos.y) / scale;
+
+            // 新しいスケールの計算
+            const oldScale = scale;
+            scale = Math.min(Math.max(0.05, scale * (1 + delta)), 15);
+            
+            // スケール変更後の座標修正（ポインタ位置を固定）
+            pos.x = mouseX - imageX * scale;
+            pos.y = mouseY - imageY * scale;
+
+            applyTransform();
+        }, { passive: false });
+
+        modalBody.addEventListener('mousedown', (e) => {
+            isDragging = true;
+            startPos = { x: e.clientX - pos.x, y: e.clientY - pos.y };
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!isDragging || currentEditingId === null) return;
+            pos.x = e.clientX - startPos.x;
+            pos.y = e.clientY - startPos.y;
+            applyTransform();
+        });
+
+        window.addEventListener('mouseup', () => { isDragging = false; });
+
+        function openPreview(id) {
+            const data = drawingData.find(d => d.id === id);
+            if (!data) return;
+
+            currentEditingId = id;
+            previewImage.src = data.base64;
+            modalPageInfo.innerText = `P.${data.pageNumber}`;
+            modalNameInput.value = data.name;
+            
+            previewModal.classList.remove('hidden');
+            document.body.style.overflow = 'hidden';
+
+            // 画像の読み込み完了を待ってからフィット表示を計算
+            previewImage.onload = () => {
+                const containerWidth = modalBody.clientWidth;
+                const containerHeight = modalBody.clientHeight;
+                const imgWidth = previewImage.naturalWidth;
+                const imgHeight = previewImage.naturalHeight;
+
+                // 画面に収まるスケールを計算
+                const scaleW = (containerWidth * 0.9) / imgWidth;
+                const scaleH = (containerHeight * 0.9) / imgHeight;
+                scale = Math.min(scaleW, scaleH, 1.0);
+
+                // 中央配置
+                pos.x = (containerWidth - imgWidth * scale) / 2;
+                pos.y = (containerHeight - imgHeight * scale) / 2;
+                
+                applyTransform();
+            };
+        }
+
+        function closePreview() {
+            previewModal.classList.add('hidden');
+            document.body.style.overflow = '';
+            currentEditingId = null;
+        }
+
+        closePreviewBtn.addEventListener('click', closePreview);
+        window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePreview(); });
+
+        function syncNameFromGrid(id, val) {
+            const index = drawingData.findIndex(d => d.id === id);
+            if (index !== -1) drawingData[index].name = val;
+            if (currentEditingId === id) modalNameInput.value = val;
+        }
+
+        modalNameInput.addEventListener('input', (e) => {
+            if (!currentEditingId) return;
+            const val = e.target.value;
+            syncNameFromGrid(currentEditingId, val);
+            const card = document.getElementById(currentEditingId);
+            if (card) card.querySelector('.name-input').value = val;
+        });
+
+        function updateCard(id, newName, isError = false) {
+            const card = document.getElementById(id);
+            if (!card) return;
+            const input = card.querySelector('.name-input');
+            const status = card.querySelector('.status-indicator');
+            const index = drawingData.findIndex(d => d.id === id);
+            if (index !== -1) {
+                drawingData[index].name = newName;
+                drawingData[index].status = isError ? 'error' : 'ready';
+            }
+            input.value = newName;
+            if (currentEditingId === id) modalNameInput.value = newName;
+            status.innerHTML = isError ? `<span class="text-red-500">解析失敗</span>` : `<span class="text-green-600 font-bold tracking-widest">OK</span>`;
+        }
+
+        // --- Download Logic ---
+        async function getFileData(data, format) {
+            const img = new Image();
+            img.src = data.base64;
+            await new Promise(resolve => img.onload = resolve);
+
+            if (format === 'jpg') {
+                const canvas = document.createElement('canvas');
+                canvas.width = img.width;
+                canvas.height = img.height;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = "#FFFFFF";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0);
+                return canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+            } else if (format === 'pdf') {
+                const { jsPDF } = window.jspdf;
+                const orientation = img.width > img.height ? 'l' : 'p';
+                const pdf = new jsPDF(orientation, 'pt', [img.width, img.height]);
+                pdf.addImage(img, 'PNG', 0, 0, img.width, img.height);
+                return pdf.output('datauristring').split(',')[1];
+            }
+            return data.base64.split(',')[1];
+        }
+
+        async function downloadOne(id) {
+            const format = document.querySelector('input[name="format"]:checked').value;
+            const data = drawingData.find(d => d.id === id);
+            const card = document.getElementById(id);
+            const inputName = card.querySelector('.name-input').value;
+            const ext = format === 'pdf' ? 'pdf' : 'jpg';
+            
+            showLoading('ファイルを作成中...');
+            const fileData = await getFileData(data, format);
+            const link = document.createElement('a');
+            link.href = `data:${format === 'pdf' ? 'application/pdf' : 'image/jpeg'};base64,${fileData}`;
+            link.download = `${data.pageNumber}_${inputName}.${ext}`;
+            link.click();
+            hideLoading();
+        }
+
+        downloadSelectedBtn.addEventListener('click', async () => {
+            const checkboxes = document.querySelectorAll('.page-checkbox:checked');
+            if (checkboxes.length === 0) {
+                showAlert('確認', 'ダウンロードする図面を選択してください。');
+                return;
+            }
+
+            const format = document.querySelector('input[name="format"]:checked').value;
+            const ext = format === 'pdf' ? 'pdf' : 'jpg';
+            showLoading('ZIP作成中...', `${format.toUpperCase()}形式で圧縮しています。`);
+            zipProgressContainer.classList.remove('hidden');
+
+            try {
+                const zip = new JSZip();
+                let count = 0;
+                for (const cb of checkboxes) {
+                    const id = cb.getAttribute('data-id');
+                    const data = drawingData.find(d => d.id === id);
+                    const card = document.getElementById(id);
+                    const inputName = card.querySelector('.name-input').value;
+                    const fileData = await getFileData(data, format);
+                    zip.file(`${data.pageNumber}_${inputName}.${ext}`, fileData, {base64: true});
+                    count++;
+                    zipProgressBar.style.width = `${(count / checkboxes.length) * 100}%`;
+                }
+                const content = await zip.generateAsync({type: "blob"});
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(content);
+                link.download = `arch_drawings_${new Date().getTime()}.zip`;
+                link.click();
+                hideLoading();
+            } catch (err) {
+                console.error(err);
+                hideLoading();
+                showAlert('エラー', 'ダウンロード処理中にエラーが発生しました。');
+            }
+        });
+
+    </script>
+</body>
+</html>
